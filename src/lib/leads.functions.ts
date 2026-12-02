@@ -8,6 +8,7 @@ import {
 import type { Lead } from "@/components/leadlogr/lead-types";
 import {
   LEAD_COLUMNS,
+  LEAD_LIST_COLUMNS,
   rowToLead,
   toDbStage,
   toDbPriority,
@@ -62,7 +63,7 @@ export const listLeads = createServerFn({ method: "POST" })
     if (access.level === "metrics_only" && !access.viaMembership) return [];
 
     const rows = await context.db.sql<LeadRow>(
-      `SELECT ${LEAD_COLUMNS}
+      `SELECT ${LEAD_LIST_COLUMNS}
          FROM public.leads l
         WHERE l.organization_id = $1
           AND NOT l.excluded

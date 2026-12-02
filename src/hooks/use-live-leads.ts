@@ -4,6 +4,12 @@ import type { Lead } from "@/components/leadlogr/lead-types";
 
 const POLL_INTERVAL_MS = 5000;
 
+export type LiveLeads = {
+  leads: Lead[];
+  /** True until the first fetch for this workspace settles. Later polls stay quiet. */
+  loading: boolean;
+};
+
 /**
  * Leads for an organization, refreshed on an interval.
  *
@@ -15,20 +21,23 @@ const POLL_INTERVAL_MS = 5000;
  * Row mapping now lives in lib/lead-mapping.ts and happens server-side, so this
  * hook no longer reshapes rows itself.
  */
-export function useLiveLeads(organizationId: string | null | undefined) {
+export function useLiveLeads(organizationId: string | null | undefined): LiveLeads {
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [loading, setLoading] = useState(Boolean(organizationId));
 
   const orgId = useMemo(() => organizationId ?? "", [organizationId]);
 
   useEffect(() => {
     if (!orgId) {
       setLeads([]);
+      setLoading(false);
       return;
     }
 
     let cancelled = false;
+    setLoading(true);
 
-    const load = async () => {
+    const load = async (first: boolean) => {
       try {
         const rows = await listLeads({ data: { organizationId: orgId } });
         if (!cancelled) setLeads(rows);
@@ -36,11 +45,13 @@ export function useLiveLeads(organizationId: string | null | undefined) {
         // A poll failing is not worth surfacing: the next tick retries, and
         // the previously loaded leads stay on screen.
         console.error("[useLiveLeads] refresh failed", err);
+      } finally {
+        if (!cancelled && first) setLoading(false);
       }
     };
 
-    void load();
-    const timer = setInterval(load, POLL_INTERVAL_MS);
+    void load(true);
+    const timer = setInterval(() => void load(false), POLL_INTERVAL_MS);
 
     return () => {
       cancelled = true;
@@ -48,5 +59,5 @@ export function useLiveLeads(organizationId: string | null | undefined) {
     };
   }, [orgId]);
 
-  return leads;
+  return { leads, loading };
 }

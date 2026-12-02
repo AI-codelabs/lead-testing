@@ -2,11 +2,11 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { PageHeader } from "@/components/leadlogr/page-header";
 import { useAccount } from "@/lib/account-context";
-import { getIngestKey } from "@/lib/organization.functions";
+import { getIngestKey, rotateIngestKey } from "@/lib/organization.functions";
 import { useServerFn } from "@tanstack/react-start";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLiveLeads } from "@/hooks/use-live-leads";
-import { Check, Copy, ExternalLink, ShieldCheck, Sparkles, Zap, AlertCircle, Loader2 } from "lucide-react";
+import { Check, Copy, ExternalLink, ShieldCheck, Sparkles, Zap, AlertCircle, Loader2, Unplug } from "lucide-react";
 import { toast } from "sonner";
 import { buildGtmSnippet } from "@/lib/gtm-tag";
 import { GtmAutoInstall } from "@/components/leadlogr/gtm-auto-install";
@@ -109,6 +109,9 @@ function TrackingPage() {
   const search = Route.useSearch();
   const { activeWorkspace, authReady, isAuthenticated } = useAccount();
   const fetchIngestKey = useServerFn(getIngestKey);
+  const rotateKey = useServerFn(rotateIngestKey);
+  const queryClient = useQueryClient();
+  const [disconnecting, setDisconnecting] = useState(false);
 
   // The workspace being viewed, not the signed-in account's own.
   //
@@ -161,7 +164,7 @@ function TrackingPage() {
   });
 
   // Live ingestion status
-  const liveLeads = useLiveLeads(organizationId);
+  const { leads: liveLeads, loading: leadsLoading } = useLiveLeads(organizationId);
   const integrationLeads = useMemo(
     () =>
       liveLeads.filter((lead) => {
@@ -236,6 +239,34 @@ window.Leadlogr.submitForm({
           isScriptInstall
             ? "One snippet. Auto-detects forms, captures UTMs and click IDs, respects consent. Paste it once — no code changes per form."
             : "One endpoint. Send a lead as JSON from anything that can make an HTTP request — no snippet on the site at all."
+        }
+        actions={
+          <button
+            type="button"
+            disabled={!workspaceReady || disconnecting}
+            onClick={async () => {
+              if (
+                !confirm(
+                  `Disconnect ${integrationName}? This replaces the workspace tracking key. The install already on the site stops sending leads until you copy the new snippet from this page. Google Tag Manager, the website snippet, the API and Zapier share this one key.`,
+                )
+              )
+                return;
+              setDisconnecting(true);
+              try {
+                const next = await rotateKey({ data: { organizationId } });
+                queryClient.setQueryData(["ingest-key", organizationId], next);
+                toast.success(`${integrationName} disconnected. Copy the new snippet to connect it again.`);
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Could not disconnect");
+              } finally {
+                setDisconnecting(false);
+              }
+            }}
+            className="text-sm font-medium px-3 py-2 rounded-md bg-card text-foreground ring-1 ring-border shadow-sm flex items-center gap-1.5 hover:bg-muted transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {disconnecting ? <Loader2 className="size-3.5 animate-spin" /> : <Unplug className="size-3.5" />}
+            Disconnect
+          </button>
         }
       />
 

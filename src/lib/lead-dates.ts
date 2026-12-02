@@ -67,3 +67,14 @@ export function withinRange(iso: string, days: number | null): boolean {
   }
   return d >= Date.now() - days * 86_400_000;
 }
+
+/** True when the timestamp falls on this local calendar day. */
+export function onCalendarDay(iso: string, day: Date): boolean {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  return (
+    d.getFullYear() === day.getFullYear() &&
+    d.getMonth() === day.getMonth() &&
+    d.getDate() === day.getDate()
+  );
+}

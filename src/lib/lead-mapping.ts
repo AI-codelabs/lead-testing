@@ -23,7 +23,9 @@ export type DbLabel = "none" | "hot" | "spam" | "quotation_sent";
 
 const STAGE_TO_UI: Record<DbStage, string> = {
   new: "New",
-  contacted: "Contacted",
+  // Retired stage. Rows written before it was removed still read as New,
+  // which is where they sat before anyone qualified them.
+  contacted: "New",
   qualified: "Qualified",
   won: "Won",
   lost: "Lost",
@@ -114,6 +116,8 @@ export type LeadRow = {
   raw_payload: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
+  /** Present on list queries, which do not ship the whole raw payload. */
+  integration_id?: string | null;
   history?: Array<{ id: string; kind: string; at: string; message: string; actor?: string }> | null;
 };
 
@@ -160,7 +164,8 @@ export function rowToLead(row: LeadRow): Lead {
     source: toUiSource(row.source),
     company: str(row.company),
     integrationId:
-      typeof row.raw_payload?.integration_id === "string" ? row.raw_payload.integration_id : "",
+      row.integration_id ??
+      (typeof row.raw_payload?.integration_id === "string" ? row.raw_payload.integration_id : ""),
     utmSource: str(row.utm_source),
     utmMedium: str(row.utm_medium),
     utmCampaign: str(row.utm_campaign),
@@ -204,4 +209,24 @@ export const LEAD_COLUMNS = `
   l.gclid, l.fbclid, l.msclkid, l.li_fat_id, l.fbp, l.ga_client_id, l.ga_session_id,
   l.landing_page_url, l.page_path, l.referrer_url,
   l.custom_fields, l.raw_payload, l.created_at, l.updated_at
+`;
+
+/**
+ * List view of the same row.
+ *
+ * The board and the CRM poll this every few seconds. The full raw payload is
+ * the heaviest column on the table and nothing in those lists reads it, so
+ * the list asks only for the integration id stamped inside it.
+ */
+export const LEAD_LIST_COLUMNS = `
+  l.id, l.stage, l.stage_changed_at, l.qualification, l.qualified_at, l.priority,
+  l.label, l.won_value, l.currency, l.lost_reason, l.expires_at,
+  l.name, l.email, l.phone, l.company, l.message, l.description, l.notes, l.tags,
+  l.source, l.campaign_name, l.ad_group, l.keyword, l.search_term, l.website_url,
+  l.utm_source, l.utm_medium, l.utm_campaign, l.utm_term, l.utm_content,
+  l.gclid, l.fbclid, l.msclkid, l.li_fat_id, l.fbp, l.ga_client_id, l.ga_session_id,
+  l.landing_page_url, l.page_path, l.referrer_url,
+  l.custom_fields,
+  l.raw_payload->>'integration_id' AS integration_id,
+  l.created_at, l.updated_at
 `;

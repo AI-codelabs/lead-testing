@@ -61,9 +61,11 @@ function cleanStageMap(input: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
     const their = String(k).trim().toLowerCase();
-    const ours = String(v ?? "")
+    const raw = String(v ?? "")
       .trim()
       .toLowerCase();
+    // Contacted was removed from the pipeline. Keep the mapping, pointed at New.
+    const ours = raw === "contacted" ? "new" : raw;
     // Keys are lower-cased on the way in so the webhook can look them up
     // without caring how the customer typed them.
     if (their && (MAPPABLE_STAGES as readonly string[]).includes(ours)) out[their] = ours;

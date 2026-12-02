@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-type Stage = "new" | "contacted" | "qualified" | "won";
+type Stage = "new" | "qualified" | "won" | "lost";
 type LogRow = [platform: string, event: string, sent: 0 | 1];
 
 type DemoLead = {
@@ -14,16 +14,16 @@ type DemoLead = {
 
 const NAMES: Record<Stage, string> = {
   new: "New",
-  contacted: "Contacted",
   qualified: "Qualified",
   won: "Won",
+  lost: "Lost",
 };
 
 const eur = (n: number) => "€" + Math.round(n).toLocaleString("en-GB");
 
 const INITIAL: DemoLead[] = [
   { id: 1, n: "Jasper de Vries", s: "Free trial · Google Ads", st: "new", v: 0, log: [] },
-  { id: 2, n: "Emma Peters", s: "Kids class · Meta", st: "contacted", v: 0, log: [] },
+  { id: 2, n: "Emma Peters", s: "Kids class · Meta", st: "new", v: 0, log: [] },
   {
     id: 3,
     n: "Sanne Bakker",
@@ -155,7 +155,7 @@ export function LivePipelineDemo() {
               </p>
             </div>
             <div className="stages" role="group" aria-label="Stage">
-              {(["new", "contacted", "qualified", "won"] as Stage[]).map((st) => (
+              {(["new", "qualified", "won", "lost"] as Stage[]).map((st) => (
                 <button
                   key={st}
                   type="button"

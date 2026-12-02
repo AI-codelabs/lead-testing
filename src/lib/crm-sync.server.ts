@@ -191,10 +191,9 @@ export function parseCrmWebhook(provider: CrmProvider, body: unknown): CrmUpdate
   }
 }
 
-/** Our six stages, as a webhook may name them. */
+/** Pipeline stages a CRM webhook may name. Contacted was removed. */
 export const MAPPABLE_STAGES = [
   "new",
-  "contacted",
   "qualified",
   "won",
   "lost",
@@ -211,8 +210,11 @@ export function mapStage(stageMap: Record<string, string>, external: string | nu
   if (!external) return null;
   const key = external.trim().toLowerCase();
   const hit = stageMap[key];
-  if (hit && (MAPPABLE_STAGES as readonly string[]).includes(hit)) return hit;
-  // An exact match on one of our own names needs no mapping at all.
-  if ((MAPPABLE_STAGES as readonly string[]).includes(key)) return key;
+  // Older maps and payloads still say "contacted". That stage is New now.
+  const normalize = (value: string) => (value === "contacted" ? "new" : value);
+  const mapped = hit ? normalize(hit) : null;
+  if (mapped && (MAPPABLE_STAGES as readonly string[]).includes(mapped)) return mapped;
+  const direct = normalize(key);
+  if ((MAPPABLE_STAGES as readonly string[]).includes(direct)) return direct;
   return null;
 }

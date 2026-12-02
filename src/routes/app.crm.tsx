@@ -19,20 +19,21 @@ import {
   Star,
   Trash2,
   X,
+  Loader2,
   SearchX,
 } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { deleteLead, setLeadStage, updateLead } from "@/lib/leads.functions";
 import { TableEmptyState } from "@/components/leadlogr/empty-state";
+import { LabelPicker } from "@/components/leadlogr/label-picker";
 
 import { downloadCsv, timestamp, toCsv } from "@/lib/csv";
 import { DATE_RANGES, dateAndTime, exactTimestamp, withinRange } from "@/lib/lead-dates";
 import { LeadDialog } from "@/components/leadlogr/lead-dialog";
 import {
   DEFAULT_STAGES,
-  LABEL_STYLES,
-  LEAD_LABELS,
+  PALETTES,
   type Lead,
   type LeadLabel,
   type Source,
@@ -47,8 +48,9 @@ export const Route = createFileRoute("/app/crm")({
   component: CrmPage,
 });
 
-type Tab = "Open" | "Qualified" | "Won" | "Lost" | "Expired" | "All";
-const TABS: Tab[] = ["Open", "Qualified", "Won", "Lost", "Expired", "All"];
+type Tab = "New" | "Qualified" | "Won" | "Lost" | "Disqualified" | "Expired" | "All";
+const TABS: Tab[] = ["New", "Qualified", "Won", "Lost", "Disqualified", "Expired", "All"];
+const PIPELINE_STAGE_NAMES = DEFAULT_STAGES.map((s) => s.name);
 
 const symbols: Record<string, string> = { EUR: "€", USD: "$", GBP: "£" };
 
@@ -147,17 +149,8 @@ const toggler = (set: React.Dispatch<React.SetStateAction<Set<string>>>) => (val
 
 function matchesTab(lead: Lead, tab: Tab): boolean {
   if (tab === "All") return true;
-  if (tab === "Qualified") return lead.qualification === "Qualified" || lead.stage === "Qualified";
-  if (tab === "Won") return lead.stage === "Won";
-  if (tab === "Lost") return lead.stage === "Lost" || lead.stage === "Disqualified";
   if (tab === "Expired") return new Date(lead.expiresAt).getTime() < Date.now();
-  // Open: anything not yet decided & not expired
-  return (
-    lead.stage !== "Won" &&
-    lead.stage !== "Lost" &&
-    lead.stage !== "Disqualified" &&
-    new Date(lead.expiresAt).getTime() >= Date.now()
-  );
+  return lead.stage === tab;
 }
 
 const ALL_COLUMNS = [
@@ -165,6 +158,7 @@ const ALL_COLUMNS = [
   "Expires In",
   "Channel",
   "Name",
+  "Stage",
   "Email",
   "Label",
   "Value",
@@ -176,7 +170,7 @@ function CrmPage() {
   const access = useAccess();
   const { activeWorkspace } = useAccount();
   const organizationId = activeWorkspace.key;
-  const liveLeads = useLiveLeads(organizationId);
+  const { leads: liveLeads, loading: leadsLoading } = useLiveLeads(organizationId);
   const [seedLeads, setLeads] = useState<Lead[]>([]);
   const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
   const deleteLeadFn = useServerFn(deleteLead);
@@ -184,15 +178,20 @@ function CrmPage() {
   const updateLeadFn = useServerFn(updateLead);
   /** Stage changes made here, shown while the server catches up. */
   const [stageOverride, setStageOverride] = useState<Record<string, string>>({});
+  const [labelOverride, setLabelOverride] = useState<Record<string, LeadLabel>>({});
   const leads = useMemo(() => {
     const liveIds = new Set(liveLeads.map((l) => l.id));
     const merged = [
-      ...liveLeads.map((l) => (stageOverride[l.id] ? { ...l, stage: stageOverride[l.id] } : l)),
+      ...liveLeads.map((l) => ({
+        ...l,
+        ...(stageOverride[l.id] ? { stage: stageOverride[l.id] } : {}),
+        ...(labelOverride[l.id] ? { label: labelOverride[l.id] } : {}),
+      })),
       ...seedLeads.filter((l) => !liveIds.has(l.id)),
     ];
     return merged.filter((l) => !deletedIds.has(l.id));
-  }, [liveLeads, seedLeads, deletedIds, stageOverride]);
-  const [tab, setTab] = useState<Tab>("Open");
+  }, [liveLeads, seedLeads, deletedIds, stageOverride, labelOverride]);
+  const [tab, setTab] = useState<Tab>("All");
   const [search, setSearch] = useState("");
   const [sortAsc, setSortAsc] = useState(true);
   // Empty set means "do not restrict on this field", which is why these are
@@ -234,20 +233,13 @@ function CrmPage() {
   const [favorites, setFavorites] = useState<Set<string>>(new Set());
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [visibleCols, setVisibleCols] = useState<Set<Column>>(new Set(ALL_COLUMNS));
-  const [labelMenuFor, setLabelMenuFor] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [rowsPerPage, setRowsPerPage] = useState(50);
 
   const counts = useMemo(() => {
-    const out: Record<Tab, number> = {
-      Open: 0,
-      Qualified: 0,
-      Won: 0,
-      Lost: 0,
-      Expired: 0,
-      All: leads.length,
-    };
+    const out = Object.fromEntries(TABS.map((t) => [t, 0])) as Record<Tab, number>;
+    out.All = leads.length;
     for (const l of leads) {
       for (const t of TABS) if (t !== "All" && matchesTab(l, t)) out[t]++;
     }
@@ -349,8 +341,21 @@ function CrmPage() {
   };
 
   const setLabel = (id: string, label: LeadLabel) => {
-    persist(id, { label }, (l) => ({ ...l, label }));
-    setLabelMenuFor(null);
+    const isLive = liveLeads.some((l) => l.id === id);
+    if (!isLive) {
+      setLeads((prev) => prev.map((l) => (l.id === id ? { ...l, label } : l)));
+      return;
+    }
+    setLabelOverride((prev) => ({ ...prev, [id]: label }));
+    updateLeadFn({ data: { leadId: id, label } }).catch((err) => {
+      console.error("[crm] updateLead label failed", err);
+      setLabelOverride((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      toast.error("Couldn't update the label. Please try again.");
+    });
   };
 
   const setValue = (id: string, value: number) => {
@@ -383,6 +388,7 @@ function CrmPage() {
   };
 
   const handleSave = (lead: Lead) => {
+    setLabelOverride((prev) => ({ ...prev, [lead.id]: lead.label }));
     persist(
       lead.id,
       {
@@ -483,7 +489,7 @@ function CrmPage() {
       <PageHeader
         eyebrow="Contacts"
         title="CRM"
-        description="Every lead in one searchable, filterable, sortable table."
+        description="Same stages as the pipeline: New, Qualified, Won, Lost and Disqualified."
       />
 
       {/* Toolbar */}
@@ -690,6 +696,7 @@ function CrmPage() {
                 {showCol("Expires In") && <th className="px-3 py-3">Expires In</th>}
                 {showCol("Channel") && <th className="px-3 py-3">Channel</th>}
                 {showCol("Name") && <th className="px-3 py-3">Name</th>}
+                {showCol("Stage") && <th className="px-3 py-3">Stage</th>}
                 {showCol("Email") && <th className="px-3 py-3">Email</th>}
 
                 {showCol("Label") && <th className="px-3 py-3">Label</th>}
@@ -748,6 +755,21 @@ function CrmPage() {
                     {showCol("Name") && (
                       <td className="px-3 py-2.5 font-medium">{l.name || "—"}</td>
                     )}
+                    {showCol("Stage") && (
+                      <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+                        <select
+                          value={PIPELINE_STAGE_NAMES.includes(l.stage) ? l.stage : "New"}
+                          onChange={(e) => setStage(l.id, e.target.value)}
+                          className="bg-card ring-1 ring-border rounded-md text-xs px-2 py-1 focus:outline-none focus:ring-2 focus:ring-ring"
+                        >
+                          {DEFAULT_STAGES.map((s) => (
+                            <option key={s.id} value={s.name}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    )}
                     {showCol("Email") && (
                       <td className="px-3 py-2.5 text-muted-foreground">
                         {access.canSeeDetails ? l.email : "•••"}
@@ -755,38 +777,7 @@ function CrmPage() {
                     )}
                     {showCol("Label") && (
                       <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
-                        <div className="relative inline-block">
-                          <button
-                            onClick={() => setLabelMenuFor((cur) => (cur === l.id ? null : l.id))}
-                            className={`text-[10px] font-medium px-2 py-1 rounded ring-1 transition-colors ${LABEL_STYLES[l.label]}`}
-                          >
-                            {l.label}
-                          </button>
-                          {labelMenuFor === l.id && (
-                            <>
-                              <button
-                                type="button"
-                                aria-label="Close"
-                                onClick={() => setLabelMenuFor(null)}
-                                className="fixed inset-0 z-40 cursor-default"
-                              />
-                              <div className="absolute left-0 top-full mt-1 z-50 bg-popover text-popover-foreground rounded-md ring-1 ring-border shadow-lg p-1.5 w-40">
-                                {LEAD_LABELS.map((lab) => (
-                                  <button
-                                    key={lab}
-                                    onClick={() => setLabel(l.id, lab)}
-                                    className="w-full flex items-center justify-between px-2 py-1.5 text-xs rounded hover:bg-muted"
-                                  >
-                                    <span>{lab}</span>
-                                    {l.label === lab && (
-                                      <Check className="size-3 text-foreground" />
-                                    )}
-                                  </button>
-                                ))}
-                              </div>
-                            </>
-                          )}
-                        </div>
+                        <LabelPicker label={l.label} onChange={(label) => setLabel(l.id, label)} />
                       </td>
                     )}
                     {showCol("Value") && (
@@ -844,10 +835,14 @@ function CrmPage() {
               })}
               {pageRows.length === 0 && (
                 <TableEmptyState
-                  colSpan={10}
-                  icon={SearchX}
-                  title="No leads match your filters"
-                  description="Try a broader stage or source, or clear the search to see every lead in this workspace."
+                  colSpan={12}
+                  icon={!organizationId || leadsLoading ? Loader2 : SearchX}
+                  title={!organizationId || leadsLoading ? "Loading leads" : "No leads match your filters"}
+                  description={
+                    !organizationId || leadsLoading
+                      ? "Fetching this workspace. The table fills in as soon as the leads are in."
+                      : "Try a broader stage or source, or clear the search to see every lead in this workspace."
+                  }
                 />
               )}
             </tbody>
@@ -910,7 +905,10 @@ function CrmPage() {
           lead={editing}
           mode="edit"
           onSave={handleSave}
-          stages={[...new Set(leads.map((l) => l.stage))]}
+          stages={[
+            ...PIPELINE_STAGE_NAMES,
+            ...leads.map((l) => l.stage).filter((s) => !PIPELINE_STAGE_NAMES.includes(s)),
+          ]}
         />
       )}
     </>
@@ -918,15 +916,13 @@ function CrmPage() {
 }
 
 function TabDot({ tab }: { tab: Tab }) {
-  const map: Record<Tab, string> = {
-    Open: "bg-stage-blue",
-    Qualified: "bg-stage-amber",
-    Won: "bg-stage-green",
-    Lost: "bg-stage-red",
-    Expired: "bg-muted-foreground/50",
-    All: "bg-foreground/60",
-  };
-  return <span className={`size-1.5 rounded-full ${map[tab]}`} />;
+  const stage = DEFAULT_STAGES.find((s) => s.name === tab);
+  const dot = stage
+    ? PALETTES[stage.palette].dot
+    : tab === "Expired"
+      ? "bg-muted-foreground/50"
+      : "bg-foreground/60";
+  return <span className={`size-1.5 rounded-full ${dot}`} />;
 }
 
 /** One titled block of checkboxes in the filter popover. */

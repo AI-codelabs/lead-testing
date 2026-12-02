@@ -3,7 +3,7 @@ import { PageHeader } from "@/components/leadlogr/page-header";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { ArrowUpRight, ArrowDownRight, Minus, Download } from "lucide-react";
+import { ArrowUpRight, ArrowDownRight, Minus, Download, Loader2 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { downloadCsv, timestamp, toCsv } from "@/lib/csv";
 import { toast } from "sonner";
@@ -197,14 +197,17 @@ function DashboardPage() {
   const { data: statuses } = useQuery({
     queryKey: ["integration-statuses", organizationId],
     queryFn: () => fetchStatuses({ data: { organizationId } }),
+    enabled: !!organizationId,
     staleTime: 30_000,
   });
 
-  const { data: metrics } = useQuery({
+  const { data: metrics, isPending: metricsPending } = useQuery({
     queryKey: ["dashboard-metrics", organizationId, range],
     queryFn: () => fetchMetrics({ data: { organizationId, range } }),
+    enabled: !!organizationId,
     staleTime: 15_000,
   });
+  const loadingOverview = !organizationId || (metricsPending && !metrics);
 
   /**
    * Refreshes cached ad spend in the background.
@@ -276,7 +279,17 @@ function DashboardPage() {
           }
         />
 
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 mb-8">
+        {loadingOverview && (
+          <div className="mb-8 rounded-xl bg-card shadow-xs ring-1 ring-border p-10 text-center">
+            <Loader2 className="size-6 text-muted-foreground mx-auto mb-3 animate-spin" />
+            <h3 className="font-semibold">Loading your overview</h3>
+            <p className="text-sm text-muted-foreground mt-1.5">
+              Fetching leads and conversions for this workspace.
+            </p>
+          </div>
+        )}
+
+        <div className={`grid grid-cols-1 lg:grid-cols-5 gap-4 mb-8 ${loadingOverview ? "hidden" : ""}`}>
           <FunnelCard stages={stages} hasData={hasLeads} />
           <PerformanceCard
             wonValue={metrics?.wonValue ?? 0}
@@ -306,7 +319,9 @@ function DashboardPage() {
                 </span>
               </div>
             </div>
-            {hasLeads && metrics ? (
+            {loadingOverview ? (
+              <EmptyState className="h-48" message="Loading conversions…" />
+            ) : hasLeads && metrics ? (
               <Chart data={metrics.chart} range={range} />
             ) : (
               <EmptyState
@@ -319,7 +334,9 @@ function DashboardPage() {
           <div className="rounded-xl bg-card shadow-xs ring-1 ring-border p-6">
             <h3 className="font-semibold mb-1">Top sources</h3>
             <p className="text-xs text-muted-foreground mb-4">By leads received.</p>
-            {metrics && metrics.sources.length > 0 ? (
+            {loadingOverview ? (
+              <EmptyState className="h-32" message="Loading sources…" />
+            ) : metrics && metrics.sources.length > 0 ? (
               <div className="space-y-3">
                 {metrics.sources.map((s) => (
                   <div key={s.name} className="flex items-center justify-between text-sm">

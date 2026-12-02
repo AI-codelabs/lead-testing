@@ -187,3 +187,32 @@ export const getIngestKey = createServerFn({ method: "POST" })
     );
     return { ingestKey: row?.ingest_key ?? null };
   });
+
+/**
+ * Replaces the workspace ingest key.
+ *
+ * Google Tag Manager, the website snippet, the API and Zapier all authenticate
+ * with this one key. Rotating it is how any of those installs is disconnected:
+ * the copy already on the site stops being accepted, and the setup page shows
+ * the new snippet to paste back.
+ */
+export const rotateIngestKey = createServerFn({ method: "POST" })
+  .middleware([requireAuth])
+  .inputValidator((data: { organizationId: string }) => {
+    if (!data?.organizationId) throw new Error("organizationId is required");
+    return data;
+  })
+  .handler(async ({ data, context }): Promise<{ ingestKey: string }> => {
+    const access = await resolveWorkspaceAccess(context.db, data.organizationId);
+    if (access.level !== "full") throw new Error("Forbidden");
+    const row = await context.db.one<{ ingest_key: string }>(
+      `UPDATE public.organization_settings
+          SET ingest_key = encode(gen_random_bytes(24), 'hex'),
+              updated_at = now()
+        WHERE organization_id = $1
+      RETURNING ingest_key`,
+      [access.organizationId],
+    );
+    if (!row) throw new Error("Only owners and admins can disconnect tracking");
+    return { ingestKey: row.ingest_key };
+  });

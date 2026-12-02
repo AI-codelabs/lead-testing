@@ -1,5 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
+import { Calendar } from "@/components/ui/calendar";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -22,6 +30,7 @@ import {
   Clock,
   Download,
   Filter,
+  Loader2,
   Lock,
   Palette,
   Copy,
@@ -41,21 +50,26 @@ import {
   daysUntilExpiry,
   expiryUrgency,
   type Lead,
+  type LeadLabel,
   type Palette as PaletteDef,
   type PaletteKey,
   type StageDef,
 } from "@/components/leadlogr/lead-types";
+import { LabelPicker } from "@/components/leadlogr/label-picker";
 
 import { downloadCsv, timestamp, toCsv } from "@/lib/csv";
 import { useAccess, useAccount } from "@/lib/account-context";
 import { FormRulesDialog } from "@/components/leadlogr/form-rules-dialog";
 import { DuplicatesDialog } from "@/components/leadlogr/duplicates-dialog";
 import { listDuplicateLeads } from "@/lib/duplicates.functions";
-import { DATE_RANGES, exactTimestamp, relativeTime, withinRange } from "@/lib/lead-dates";
+import { DATE_RANGES, exactTimestamp, onCalendarDay, relativeTime, withinRange } from "@/lib/lead-dates";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useLiveLeads } from "@/hooks/use-live-leads";
-import { setLeadStage } from "@/lib/leads.functions";
+import { setLeadStage, updateLead } from "@/lib/leads.functions";
 import { toast } from "sonner";
+
+/** How many leads a column shows before the rest live in the stage dialog. */
+const STAGE_PREVIEW = 5;
 
 export const Route = createFileRoute("/app/pipeline")({
   staticData: { width: "full" },
@@ -68,7 +82,8 @@ function PipelinePage() {
   const access = useAccess();
   const { activeWorkspace } = useAccount();
   const organizationId = activeWorkspace.key;
-  const liveLeads = useLiveLeads(organizationId);
+  const { leads: liveLeads, loading: leadsLoading } = useLiveLeads(organizationId);
+  const updateLeadFn = useServerFn(updateLead);
   const [seedLeads, setLeads] = useState<Lead[]>([]);
   const [formsOpen, setFormsOpen] = useState(false);
   const [dupesOpen, setDupesOpen] = useState(false);
@@ -89,25 +104,30 @@ function PipelinePage() {
   // Optimistic stage overrides for live (DB-backed) leads so UI updates
   // immediately on drop while the server write + next poll catch up.
   const [liveStageOverride, setLiveStageOverride] = useState<Record<string, string>>({});
+  const [labelOverride, setLabelOverride] = useState<Record<string, LeadLabel>>({});
   // Merge locally-created leads with tracker-captured leads for this workspace only.
   const allLeads = useMemo(() => {
     const liveIds = new Set(liveLeads.map((l) => l.id));
     return [
-      ...liveLeads.map((l) =>
-        liveStageOverride[l.id] ? { ...l, stage: liveStageOverride[l.id] } : l,
-      ),
+      ...liveLeads.map((l) => ({
+        ...l,
+        ...(liveStageOverride[l.id] ? { stage: liveStageOverride[l.id] } : {}),
+        ...(labelOverride[l.id] ? { label: labelOverride[l.id] } : {}),
+      })),
       ...seedLeads.filter((l) => !liveIds.has(l.id)),
     ];
-  }, [liveLeads, seedLeads, liveStageOverride]);
+  }, [liveLeads, seedLeads, liveStageOverride, labelOverride]);
 
   // Empty set means "do not restrict", so a workspace that has never thought
   // about filtering sees everything, which is what it saw before.
   const [range, setRange] = useState<number | null>(null);
+  const [day, setDay] = useState<Date | undefined>();
   const [fPage, setFPage] = useState<Set<string>>(new Set());
   const [fChannel, setFChannel] = useState<Set<string>>(new Set());
-  const activeFilters = (range !== null ? 1 : 0) + fPage.size + fChannel.size;
+  const activeFilters = (range !== null ? 1 : 0) + (day ? 1 : 0) + fPage.size + fChannel.size;
   const clearFilters = () => {
     setRange(null);
+    setDay(undefined);
     setFPage(new Set());
     setFChannel(new Set());
   };
@@ -131,11 +151,12 @@ function PipelinePage() {
 
   const leads = useMemo(() => {
     let list = allLeads;
-    if (range !== null) list = list.filter((l) => withinRange(l.createdAt, range));
+    if (day) list = list.filter((l) => onCalendarDay(l.createdAt, day));
+    else if (range !== null) list = list.filter((l) => withinRange(l.createdAt, range));
     if (fPage.size) list = list.filter((l) => fPage.has(l.pagePath || "—"));
     if (fChannel.size) list = list.filter((l) => fChannel.has(l.source || "Direct"));
     return list;
-  }, [allLeads, range, fPage, fChannel]);
+  }, [allLeads, range, day, fPage, fChannel]);
   const [stages, setStages] = useState<StageDef[]>(DEFAULT_STAGES);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -148,6 +169,7 @@ function PipelinePage() {
   const [pendingLost, setPendingLost] = useState<{ leadId: string; fromStage: string } | null>(
     null,
   );
+  const [openStage, setOpenStage] = useState<string | null>(null);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
@@ -242,8 +264,8 @@ function PipelinePage() {
     if (!lead || lead.stage === targetStage) return;
 
     // Lifecycle rules
-    // Qualified is one-way — block regression to New / Contacted.
-    if (lead.qualifiedAt && (targetStage === "New" || targetStage === "Contacted")) {
+    // Qualified is one-way — block regression to New.
+    if (lead.qualifiedAt && targetStage === "New") {
       return;
     }
     // Won requires a revenue value.
@@ -274,7 +296,50 @@ function PipelinePage() {
     setDialogOpen(true);
   };
 
+  const applyLabel = (leadId: string, label: LeadLabel) => {
+    const isLive = liveLeads.some((l) => l.id === leadId);
+    if (!isLive) {
+      setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, label } : l)));
+      return;
+    }
+    setLabelOverride((prev) => ({ ...prev, [leadId]: label }));
+    updateLeadFn({ data: { leadId, label } })
+      .then(() => toast.success(label === "No label" ? "Label cleared" : `Labeled ${label}`))
+      .catch((err) => {
+        console.error("[pipeline] updateLead label failed", err);
+        setLabelOverride((prev) => {
+          const next = { ...prev };
+          delete next[leadId];
+          return next;
+        });
+        toast.error("Couldn't update the label. Please try again.");
+      });
+  };
+
   const handleSave = (lead: Lead) => {
+    const isLive = liveLeads.some((l) => l.id === lead.id);
+    if (isLive) {
+      setLabelOverride((prev) => ({ ...prev, [lead.id]: lead.label }));
+      updateLeadFn({
+        data: {
+          leadId: lead.id,
+          name: lead.name,
+          email: lead.email,
+          phone: lead.phone,
+          company: lead.company ?? "",
+          description: lead.description,
+          notes: lead.notes,
+          priority: lead.priority,
+          label: lead.label,
+          tags: lead.tags,
+          value: lead.value,
+        },
+      }).catch((err) => {
+        console.error("[pipeline] updateLead failed", err);
+        toast.error("Couldn't save that change.");
+      });
+      return;
+    }
     setLeads((prev) => {
       const exists = prev.find((l) => l.id === lead.id);
       if (!exists) return [lead, ...prev];
@@ -437,7 +502,7 @@ function PipelinePage() {
                   )}
                 </button>
               </PopoverTrigger>
-              <PopoverContent align="end" className="w-72 p-0">
+              <PopoverContent align="end" className="w-80 p-0">
                 <div className="flex items-center justify-between border-b border-border px-3 py-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Filter
@@ -450,7 +515,7 @@ function PipelinePage() {
                     Clear all
                   </button>
                 </div>
-                <div className="max-h-96 overflow-y-auto">
+                <div className="max-h-[32rem] overflow-y-auto">
                   <div className="border-b border-border px-3 py-2">
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
                       Received
@@ -459,9 +524,12 @@ function PipelinePage() {
                       {DATE_RANGES.map((r) => (
                         <button
                           key={r.label}
-                          onClick={() => setRange(r.days)}
+                          onClick={() => {
+                            setRange(r.days);
+                            setDay(undefined);
+                          }}
                           className={`text-xs px-2 py-1 rounded transition-colors ${
-                            range === r.days
+                            range === r.days && !day
                               ? "bg-foreground text-background"
                               : "bg-muted text-muted-foreground hover:text-foreground"
                           }`}
@@ -470,6 +538,26 @@ function PipelinePage() {
                         </button>
                       ))}
                     </div>
+                    <div className="mt-2 -mx-1">
+                      <Calendar
+                        mode="single"
+                        selected={day}
+                        onSelect={(next) => {
+                          setDay(next);
+                          if (next) setRange(null);
+                        }}
+                      />
+                    </div>
+                    {day && (
+                      <p className="text-xs text-muted-foreground pb-1">
+                        Showing leads received on{" "}
+                        {day.toLocaleDateString(undefined, {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                        })}
+                      </p>
+                    )}
                   </div>
                   <CountedGroup
                     title="Channel"
@@ -534,6 +622,15 @@ function PipelinePage() {
         }
       />
 
+      {(!organizationId || leadsLoading) && leads.length === 0 ? (
+        <div className="rounded-xl bg-card ring-1 ring-border p-10 text-center">
+          <Loader2 className="size-6 text-muted-foreground mx-auto mb-3 animate-spin" />
+          <h3 className="font-semibold">Loading leads</h3>
+          <p className="text-sm text-muted-foreground mt-1.5">
+            Fetching this workspace’s pipeline. The board appears as soon as the leads are in.
+          </p>
+        </div>
+      ) : (
       <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {stages.map((stage, idx) => {
@@ -545,6 +642,8 @@ function PipelinePage() {
                 stage={stage}
                 palette={PALETTES[stage.palette]}
                 leads={grouped[stage.name] ?? []}
+                onOpen={() => setOpenStage(stage.name)}
+                onLabel={applyLabel}
                 onCardClick={openEdit}
                 onRemove={() => handleRemoveStage(stage)}
                 onRecolor={(p) => handleRecolor(stage.id, p)}
@@ -616,6 +715,30 @@ function PipelinePage() {
 
         <DragOverlay>{activeLead ? <LeadCard lead={activeLead} dragging /> : null}</DragOverlay>
       </DndContext>
+      )}
+
+      <Dialog open={openStage !== null} onOpenChange={(o) => !o && setOpenStage(null)}>
+        <DialogContent className="max-w-lg max-h-[80vh] overflow-hidden flex flex-col">
+          <DialogHeader>
+            <DialogTitle>{openStage}</DialogTitle>
+            <DialogDescription>
+              {(openStage ? (grouped[openStage]?.length ?? 0) : 0)}{" "}
+              {(openStage ? (grouped[openStage]?.length ?? 0) : 0) === 1 ? "lead" : "leads"} in this
+              stage.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="overflow-y-auto space-y-2 pr-1">
+            {(openStage ? (grouped[openStage] ?? []) : []).map((l) => (
+              <div key={l.id} onClick={() => openEdit(l)}>
+                <LeadCard lead={l} onLabel={applyLabel} />
+              </div>
+            ))}
+            {openStage && (grouped[openStage]?.length ?? 0) === 0 && (
+              <p className="text-sm text-muted-foreground py-6 text-center">No leads in this stage.</p>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <LeadDialog
         open={dialogOpen}
@@ -673,6 +796,8 @@ function Column({
   stage,
   palette,
   leads,
+  onOpen,
+  onLabel,
   onCardClick,
   onRemove,
   onRecolor,
@@ -684,6 +809,8 @@ function Column({
   stage: StageDef;
   palette: PaletteDef;
   leads: Lead[];
+  onOpen: () => void;
+  onLabel: (id: string, label: LeadLabel) => void;
   onCardClick: (l: Lead) => void;
   onRemove: () => void;
   onRecolor: (p: PaletteKey) => void;
@@ -710,11 +837,13 @@ function Column({
             title="Change color"
             className={`size-3 rounded-full shrink-0 ${palette.dot} ring-1 ring-foreground/10 hover:ring-foreground/40 transition`}
           />
-          <span
-            className={`text-[10px] font-semibold tracking-widest uppercase truncate ${palette.ink}`}
+          <button
+            type="button"
+            onClick={onOpen}
+            className={`text-[10px] font-semibold tracking-widest uppercase truncate ${palette.ink} hover:underline`}
           >
             {stage.name}
-          </span>
+          </button>
           {stage.locked && (
             <span title="System stage — fixed position, used for ad platform conversion sync">
               <Lock className={`size-3 shrink-0 ${palette.ink} opacity-60`} />
@@ -742,11 +871,14 @@ function Column({
               </button>
             </>
           )}
-          <span
-            className={`text-[10px] font-mono px-1.5 py-0.5 rounded bg-background/60 ${palette.ink}`}
+          <button
+            type="button"
+            onClick={onOpen}
+            title="Show every lead in this stage"
+            className={`text-[10px] font-mono px-1.5 py-0.5 rounded bg-background/60 ${palette.ink} hover:ring-1 hover:ring-foreground/20`}
           >
             {leads.length}
-          </span>
+          </button>
           {!stage.locked && (
             <button
               onClick={onRemove}
@@ -764,9 +896,23 @@ function Column({
       </div>
 
       <div className="space-y-2">
-        {leads.map((l) => (
-          <DraggableCard key={l.id} lead={l} onClick={() => onCardClick(l)} />
+        {leads.slice(0, STAGE_PREVIEW).map((l) => (
+          <DraggableCard
+            key={l.id}
+            lead={l}
+            onClick={() => onCardClick(l)}
+            onLabel={onLabel}
+          />
         ))}
+        {leads.length > STAGE_PREVIEW && (
+          <button
+            type="button"
+            onClick={onOpen}
+            className="w-full text-xs font-medium py-2 rounded-md bg-card/70 ring-1 ring-border text-muted-foreground hover:text-foreground hover:bg-card transition-colors"
+          >
+            View all {leads.length}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -817,7 +963,15 @@ function ColorPicker({
   );
 }
 
-function DraggableCard({ lead, onClick }: { lead: Lead; onClick: () => void }) {
+function DraggableCard({
+  lead,
+  onClick,
+  onLabel,
+}: {
+  lead: Lead;
+  onClick: () => void;
+  onLabel: (id: string, label: LeadLabel) => void;
+}) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: lead.id });
   return (
     <div
@@ -827,7 +981,7 @@ function DraggableCard({ lead, onClick }: { lead: Lead; onClick: () => void }) {
       onClick={onClick}
       className={isDragging ? "opacity-30" : ""}
     >
-      <LeadCard lead={lead} />
+      <LeadCard lead={lead} onLabel={onLabel} />
     </div>
   );
 }
@@ -877,7 +1031,15 @@ function CountedGroup({
   );
 }
 
-function LeadCard({ lead, dragging }: { lead: Lead; dragging?: boolean }) {
+function LeadCard({
+  lead,
+  dragging,
+  onLabel,
+}: {
+  lead: Lead;
+  dragging?: boolean;
+  onLabel?: (id: string, label: LeadLabel) => void;
+}) {
   // Won/Lost leads have completed their lifecycle — don't show expiry urgency.
   const showUrgency =
     lead.stage !== "Won" && lead.stage !== "Lost" && lead.stage !== "Disqualified";
@@ -913,6 +1075,7 @@ function LeadCard({ lead, dragging }: { lead: Lead; dragging?: boolean }) {
         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded ring-1 ring-border text-muted-foreground">
           {lead.source}
         </span>
+        {onLabel && <LabelPicker label={lead.label} onChange={(label) => onLabel(lead.id, label)} />}
         {lead.priority === "High" && (
           <span className="text-[10px] font-medium px-1.5 py-0.5 rounded ring-1 ring-border text-muted-foreground">
             High priority

@@ -82,7 +82,6 @@ export interface StageDef {
  */
 export const DEFAULT_STAGES: StageDef[] = [
   { id: "new",          name: "New",          locked: true, palette: "blue" },
-  { id: "contacted",    name: "Contacted",    locked: true, palette: "green" },
   { id: "qualified",    name: "Qualified",    locked: true, palette: "amber" },
   { id: "won",          name: "Won",          locked: true, palette: "orange" },
   { id: "lost",         name: "Lost",         locked: true, palette: "red" },
