@@ -44,6 +44,7 @@ import { WonValueDialog } from "@/components/leadlogr/won-value-dialog";
 import {
   CUSTOM_STAGE_INSERT_BEFORE,
   DEFAULT_STAGES,
+  LABEL_STYLES,
   PALETTES,
   PALETTE_ORDER,
   addHistory,
@@ -717,28 +718,13 @@ function PipelinePage() {
       </DndContext>
       )}
 
-      <Dialog open={openStage !== null} onOpenChange={(o) => !o && setOpenStage(null)}>
-        <DialogContent className="max-w-lg max-h-[80vh] overflow-hidden flex flex-col">
-          <DialogHeader>
-            <DialogTitle>{openStage}</DialogTitle>
-            <DialogDescription>
-              {(openStage ? (grouped[openStage]?.length ?? 0) : 0)}{" "}
-              {(openStage ? (grouped[openStage]?.length ?? 0) : 0) === 1 ? "lead" : "leads"} in this
-              stage.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="overflow-y-auto space-y-2 pr-1">
-            {(openStage ? (grouped[openStage] ?? []) : []).map((l) => (
-              <div key={l.id} onClick={() => openEdit(l)}>
-                <LeadCard lead={l} onLabel={applyLabel} />
-              </div>
-            ))}
-            {openStage && (grouped[openStage]?.length ?? 0) === 0 && (
-              <p className="text-sm text-muted-foreground py-6 text-center">No leads in this stage.</p>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      <StageLeadsDialog
+        stageName={openStage}
+        leads={openStage ? (grouped[openStage] ?? []) : []}
+        palette={PALETTES[stages.find((s) => s.name === openStage)?.palette ?? "slate"]}
+        onOpenChange={(open) => !open && setOpenStage(null)}
+        onOpenLead={openEdit}
+      />
 
       <LeadDialog
         open={dialogOpen}
@@ -789,6 +775,98 @@ function PipelinePage() {
         organizationId={organizationId}
       />
     </>
+  );
+}
+
+function StageLeadsDialog({
+  stageName,
+  leads,
+  palette,
+  onOpenChange,
+  onOpenLead,
+}: {
+  stageName: string | null;
+  leads: Lead[];
+  palette: PaletteDef;
+  onOpenChange: (open: boolean) => void;
+  onOpenLead: (lead: Lead) => void;
+}) {
+  return (
+    <Dialog open={stageName !== null} onOpenChange={onOpenChange}>
+      <DialogContent className="flex max-h-[min(85vh,40rem)] w-full max-w-xl flex-col gap-0 overflow-hidden p-0">
+        <DialogHeader className="shrink-0 border-b border-border px-5 pb-4 pt-5 pr-12">
+          <div className="flex items-center gap-2.5">
+            <span className={`size-2.5 shrink-0 rounded-full ${palette.dot}`} />
+            <DialogTitle className="text-base">{stageName}</DialogTitle>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+              {leads.length}
+            </span>
+          </div>
+          <DialogDescription className="pt-1">
+            {leads.length === 1 ? "1 lead" : `${leads.length} leads`} in this stage. Select one to
+            open it.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {leads.length === 0 ? (
+            <p className="px-5 py-12 text-center text-sm text-muted-foreground">
+              No leads in this stage.
+            </p>
+          ) : (
+            <ul>
+              {leads.map((lead) => (
+                <li key={lead.id} className="border-b border-border last:border-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenLead(lead)}
+                    className="flex w-full items-center gap-3 px-5 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between gap-3">
+                        <span className="truncate text-sm font-medium">
+                          {lead.name || "Untitled"}
+                        </span>
+                        <time
+                          dateTime={lead.createdAt}
+                          title={exactTimestamp(lead.createdAt)}
+                          className="shrink-0 text-[11px] text-muted-foreground"
+                        >
+                          {relativeTime(lead.createdAt)}
+                        </time>
+                      </span>
+                      <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                        <span className="max-w-full truncate">{lead.company || lead.email || "—"}</span>
+                        <span className="shrink-0 text-border" aria-hidden>
+                          ·
+                        </span>
+                        <span className="shrink-0">{lead.source}</span>
+                        {lead.value > 0 && (
+                          <>
+                            <span className="shrink-0 text-border" aria-hidden>
+                              ·
+                            </span>
+                            <span className="shrink-0 font-mono">
+                              €{lead.value.toLocaleString()}
+                            </span>
+                          </>
+                        )}
+                        {lead.label !== "No label" && (
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ${LABEL_STYLES[lead.label]}`}
+                          >
+                            {lead.label}
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
