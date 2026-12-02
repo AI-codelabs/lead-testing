@@ -188,30 +188,38 @@ export const getIngestKey = createServerFn({ method: "POST" })
     return { ingestKey: row?.ingest_key ?? null };
   });
 
+const INCOMING_INTEGRATIONS = ["gtm", "website", "api", "zapier"] as const;
+
 /**
- * Replaces the workspace ingest key.
+ * Disconnects one incoming install.
  *
- * Google Tag Manager, the website snippet, the API and Zapier all authenticate
- * with this one key. Rotating it is how any of those installs is disconnected:
- * the copy already on the site stops being accepted, and the setup page shows
- * the new snippet to paste back.
+ * Those four share a single ingest key, so replacing it stops all of them.
+ * Each is marked dismissed at this moment: the integrations list treats one as
+ * connected only when a lead arrives after that mark, which is what puts the
+ * card back on Set up.
  */
-export const rotateIngestKey = createServerFn({ method: "POST" })
+export const disconnectIncoming = createServerFn({ method: "POST" })
   .middleware([requireAuth])
-  .inputValidator((data: { organizationId: string }) => {
+  .inputValidator((data: { organizationId: string; integrationId: string }) => {
     if (!data?.organizationId) throw new Error("organizationId is required");
-    return data;
+    const integrationId = data.integrationId === "wordpress" ? "website" : data.integrationId;
+    if (!INCOMING_INTEGRATIONS.includes(integrationId as (typeof INCOMING_INTEGRATIONS)[number])) {
+      throw new Error("Unknown integration");
+    }
+    return { organizationId: data.organizationId, integrationId };
   })
   .handler(async ({ data, context }): Promise<{ ingestKey: string }> => {
     const access = await resolveWorkspaceAccess(context.db, data.organizationId);
     if (access.level !== "full") throw new Error("Forbidden");
+    const dismissed = Object.fromEntries(INCOMING_INTEGRATIONS.map((id) => [id, new Date().toISOString()]));
     const row = await context.db.one<{ ingest_key: string }>(
       `UPDATE public.organization_settings
           SET ingest_key = encode(gen_random_bytes(24), 'hex'),
+              incoming_dismissed = incoming_dismissed || $2::jsonb,
               updated_at = now()
         WHERE organization_id = $1
       RETURNING ingest_key`,
-      [access.organizationId],
+      [access.organizationId, JSON.stringify(dismissed)],
     );
     if (!row) throw new Error("Only owners and admins can disconnect tracking");
     return { ingestKey: row.ingest_key };

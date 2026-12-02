@@ -1,16 +1,14 @@
 import { createFileRoute, Link, Outlet, useLocation } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { disconnectCrm, listCrmConnections } from "@/lib/crm-sync.functions";
-import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { listCrmConnections } from "@/lib/crm-sync.functions";
+import { useMemo } from "react";
 import { PageHeader } from "@/components/leadlogr/page-header";
 import { IntegrationLogo } from "@/components/leadlogr/integration-logo";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { useAccount } from "@/lib/account-context";
-import { disconnectGoogleAds, disconnectMetaAds, getIntegrationStatuses } from "@/lib/integrations.functions";
-import { rotateIngestKey } from "@/lib/organization.functions";
+import { getIntegrationStatuses } from "@/lib/integrations.functions";
 import { Check } from "lucide-react";
-import { toast } from "sonner";
 
 export const Route = createFileRoute("/app/integrations")({
   staticData: { width: "wide" },
@@ -204,12 +202,10 @@ function IntegrationCard({
   item,
   connected,
   inProgress,
-  onDisconnect,
 }: {
   item: IntegrationItem;
   connected?: boolean;
   inProgress?: boolean;
-  onDisconnect?: () => void;
 }) {
   return (
     <div className="rounded-xl bg-card shadow-xs ring-1 ring-border p-5 flex flex-col">
@@ -288,15 +284,6 @@ function IntegrationCard({
           {item.comingSoon ? "Notify me" : "Connect"}
         </button>
       )}
-      {onDisconnect && (connected || inProgress) && (
-        <button
-          type="button"
-          onClick={onDisconnect}
-          className="mt-2 text-sm font-medium px-3 py-2 rounded-md ring-1 ring-border text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-        >
-          Disconnect
-        </button>
-      )}
     </div>
   );
 }
@@ -305,12 +292,10 @@ function Grid({
   items,
   connectedIds,
   inProgressIds,
-  onDisconnect,
 }: {
   items: IntegrationItem[];
   connectedIds: Set<string>;
   inProgressIds?: Set<string>;
-  onDisconnect: (item: IntegrationItem) => void;
 }) {
   return (
     <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -320,9 +305,6 @@ function Grid({
           item={item}
           connected={connectedIds.has(item.id)}
           inProgress={inProgressIds?.has(item.id)}
-          onDisconnect={
-            item.comingSoon ? undefined : () => onDisconnect(item)
-          }
         />
       ))}
     </div>
@@ -334,37 +316,6 @@ function IntegrationsPage() {
   const { activeWorkspace } = useAccount();
   const organizationId = activeWorkspace.key;
   const fetchStatuses = useServerFn(getIntegrationStatuses);
-  const disconnectGoogle = useServerFn(disconnectGoogleAds);
-  const disconnectMeta = useServerFn(disconnectMetaAds);
-  const disconnectCrmFn = useServerFn(disconnectCrm);
-  const rotateKey = useServerFn(rotateIngestKey);
-  const queryClient = useQueryClient();
-  const [disconnecting, setDisconnecting] = useState<string | null>(null);
-
-  const onDisconnect = async (item: IntegrationItem) => {
-    if (!organizationId || disconnecting) return;
-    const incoming = item.setupTo === "/app/tracking";
-    const message = incoming
-      ? `Disconnect ${item.name}? This replaces the workspace tracking key, so Google Tag Manager, the website snippet, the API and Zapier all stop until you paste the new snippet.`
-      : `Disconnect ${item.name}? It stops until you connect it again.`;
-    if (!confirm(message)) return;
-    setDisconnecting(item.id);
-    try {
-      if (item.id === "google-ads") await disconnectGoogle({ data: { organizationId } });
-      else if (item.id === "meta-ads") await disconnectMeta({ data: { organizationId } });
-      else if (item.crmProvider) await disconnectCrmFn({ data: { organizationId, provider: item.crmProvider } });
-      else if (incoming) await rotateKey({ data: { organizationId } });
-      else return;
-      await queryClient.invalidateQueries({ queryKey: ["integration-statuses", organizationId] });
-      await queryClient.invalidateQueries({ queryKey: ["crm-connections", organizationId] });
-      if (incoming) await queryClient.invalidateQueries({ queryKey: ["ingest-key", organizationId] });
-      toast.success(`${item.name} disconnected`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not disconnect");
-    } finally {
-      setDisconnecting(null);
-    }
-  };
   const { data: statuses } = useQuery({
     queryKey: ["integration-statuses", organizationId],
     queryFn: () => fetchStatuses({ data: { organizationId } }),
@@ -422,11 +373,11 @@ function IntegrationsPage() {
         </TabsList>
 
         <TabsContent value="incoming" className="mt-6">
-          <Grid items={incoming} connectedIds={connectedIds} onDisconnect={onDisconnect} />
+          <Grid items={incoming} connectedIds={connectedIds} />
         </TabsContent>
 
         <TabsContent value="outgoing" className="mt-6">
-          <Grid items={outgoing} connectedIds={connectedIds} inProgressIds={inProgressIds} onDisconnect={onDisconnect} />
+          <Grid items={outgoing} connectedIds={connectedIds} inProgressIds={inProgressIds} />
         </TabsContent>
 
         <TabsContent value="updating" className="mt-6">
@@ -434,7 +385,7 @@ function IntegrationsPage() {
             Sync lead status changes back into Leadlogr from your CRM or project management tool, so
             lead lifecycle data stays accurate everywhere.
           </p>
-          <Grid items={updating} connectedIds={connectedIds} inProgressIds={inProgressIds} onDisconnect={onDisconnect} />
+          <Grid items={updating} connectedIds={connectedIds} inProgressIds={inProgressIds} />
         </TabsContent>
       </Tabs>
     </>

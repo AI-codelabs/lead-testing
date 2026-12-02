@@ -1,12 +1,19 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { PageHeader } from "@/components/leadlogr/page-header";
 import { useAccount } from "@/lib/account-context";
-import { getIngestKey, rotateIngestKey } from "@/lib/organization.functions";
+import { disconnectIncoming, getIngestKey } from "@/lib/organization.functions";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLiveLeads } from "@/hooks/use-live-leads";
 import { Check, Copy, ExternalLink, ShieldCheck, Sparkles, Zap, AlertCircle, Loader2, Unplug } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { buildGtmSnippet } from "@/lib/gtm-tag";
 import { GtmAutoInstall } from "@/components/leadlogr/gtm-auto-install";
@@ -109,8 +116,10 @@ function TrackingPage() {
   const search = Route.useSearch();
   const { activeWorkspace, authReady, isAuthenticated } = useAccount();
   const fetchIngestKey = useServerFn(getIngestKey);
-  const rotateKey = useServerFn(rotateIngestKey);
+  const disconnectInstall = useServerFn(disconnectIncoming);
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const [disconnectOpen, setDisconnectOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
 
   // The workspace being viewed, not the signed-in account's own.
@@ -244,31 +253,74 @@ window.Leadlogr.submitForm({
           <button
             type="button"
             disabled={!workspaceReady || disconnecting}
-            onClick={async () => {
-              if (
-                !confirm(
-                  `Disconnect ${integrationName}? This replaces the workspace tracking key. The install already on the site stops sending leads until you copy the new snippet from this page. Google Tag Manager, the website snippet, the API and Zapier share this one key.`,
-                )
-              )
-                return;
-              setDisconnecting(true);
-              try {
-                const next = await rotateKey({ data: { organizationId } });
-                queryClient.setQueryData(["ingest-key", organizationId], next);
-                toast.success(`${integrationName} disconnected. Copy the new snippet to connect it again.`);
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Could not disconnect");
-              } finally {
-                setDisconnecting(false);
-              }
-            }}
+            onClick={() => setDisconnectOpen(true)}
             className="text-sm font-medium px-3 py-2 rounded-md bg-card text-foreground ring-1 ring-border shadow-sm flex items-center gap-1.5 hover:bg-muted transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            {disconnecting ? <Loader2 className="size-3.5 animate-spin" /> : <Unplug className="size-3.5" />}
+            <Unplug className="size-3.5" />
             Disconnect
           </button>
         }
       />
+
+      <Dialog open={disconnectOpen} onOpenChange={(open) => !disconnecting && setDisconnectOpen(open)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Disconnect {integrationName}?</DialogTitle>
+            <DialogDescription>
+              The install already on the site stops sending leads. {integrationName} goes back to Set up until you install the new snippet.
+            </DialogDescription>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Google Tag Manager, the website snippet, the API and Zapier share this tracking key, so replacing it pauses each of them until it is installed again.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={disconnecting}
+              onClick={() => setDisconnectOpen(false)}
+              className="text-sm font-medium px-3 py-2 rounded-md ring-1 ring-border bg-card hover:bg-muted transition-colors disabled:opacity-40"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={disconnecting}
+              onClick={async () => {
+                setDisconnecting(true);
+                try {
+                  const next = await disconnectInstall({
+                    data: { organizationId, integrationId },
+                  });
+                  queryClient.setQueryData(["ingest-key", organizationId], next);
+                  queryClient.setQueryData(
+                    ["integration-statuses", organizationId],
+                    (current: { incomingConnectedIds?: string[] } | undefined) =>
+                      current
+                        ? {
+                            ...current,
+                            incomingConnectedIds: (current.incomingConnectedIds ?? []).filter(
+                              (id) => !["gtm", "website", "api", "zapier"].includes(id),
+                            ),
+                          }
+                        : current,
+                  );
+                  await queryClient.invalidateQueries({ queryKey: ["integration-statuses", organizationId] });
+                  toast.success(`${integrationName} disconnected`);
+                  setDisconnectOpen(false);
+                  void navigate({ to: "/app/integrations" });
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Could not disconnect");
+                  setDisconnecting(false);
+                }
+              }}
+              className="text-sm font-medium px-3 py-2 rounded-md bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors disabled:opacity-40 inline-flex items-center gap-1.5"
+            >
+              {disconnecting && <Loader2 className="size-3.5 animate-spin" />}
+              Disconnect
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Highlights */}
       <div className="mt-6 grid sm:grid-cols-3 gap-3">

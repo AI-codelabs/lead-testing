@@ -182,11 +182,17 @@ export const getIntegrationStatuses = createServerFn({ method: "POST" })
   .handler(async ({ data, context }): Promise<IntegrationStatuses> => {
     const organizationId = await requireOrganization(context.db, data.organizationId);
 
-    const [incoming, connected] = await Promise.all([
-      context.db.sql<{ integration_id: string }>(
-        `SELECT DISTINCT COALESCE(NULLIF(raw_payload->>'integration_id', ''), 'gtm') AS integration_id
+    const [incoming, dismissedRow, connected] = await Promise.all([
+      context.db.sql<{ integration_id: string; last_at: string }>(
+        `SELECT COALESCE(NULLIF(raw_payload->>'integration_id', ''), 'gtm') AS integration_id,
+                max(created_at) AS last_at
            FROM public.leads
-          WHERE organization_id = $1`,
+          WHERE organization_id = $1
+       GROUP BY 1`,
+        [organizationId],
+      ),
+      context.db.one<{ incoming_dismissed: Record<string, string> | null }>(
+        `SELECT incoming_dismissed FROM public.organization_settings WHERE organization_id = $1`,
         [organizationId],
       ),
       context.db.sql<{
@@ -231,10 +237,20 @@ export const getIntegrationStatuses = createServerFn({ method: "POST" })
       return "active";
     };
 
+    const dismissed = dismissedRow?.incoming_dismissed ?? {};
     return {
       incomingConnectedIds: incoming
-        .map((r) => (r.integration_id === "wordpress" ? "website" : r.integration_id))
-        .filter((id) => KNOWN.includes(id)),
+        .map((r) => ({
+          id: r.integration_id === "wordpress" ? "website" : r.integration_id,
+          lastAt: r.last_at,
+        }))
+        .filter((r) => KNOWN.includes(r.id))
+        .filter((r) => {
+          const mark = dismissed[r.id];
+          // Dismissed installs stay on Set up until a lead arrives after the disconnect.
+          return !mark || new Date(r.lastAt).getTime() > new Date(mark).getTime();
+        })
+        .map((r) => r.id),
       googleAds: statusOf("google_ads"),
       metaAds: statusOf("meta_ads"),
       // Kept so nothing that only asks "is there a credential" breaks; the
