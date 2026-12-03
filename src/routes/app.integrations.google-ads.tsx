@@ -718,7 +718,7 @@ function GoogleAdsPage() {
               <li>Click <strong>Connect Google Ads</strong> and sign in with the Google account that manages your Ads accounts.</li>
               <li>Pick the Ads account that should receive conversions.</li>
               <li>Click <strong>Create Leadlogr conversions</strong> (or pick existing actions) for New / Qualified / Won / Lost, then Save.</li>
-              <li>As leads move through stages, Leadlogr uploads to Google's <code>uploadClickConversions</code> with the matching gclid/wbraid/gbraid.</li>
+              <li>As leads move through stages, Leadlogr sends the conversion through Google's Data Manager API, matched on the gclid, wbraid or gbraid. A connection made before that permission was requested has to be disconnected and connected again.</li>
               <li>If consent was granted, hashed email & phone are sent as Enhanced Conversions for Leads.</li>
             </ol>
           </div>

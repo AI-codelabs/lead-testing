@@ -9,8 +9,16 @@ export {};
 process.env.GOOGLE_ADS_OAUTH_CLIENT_ID = "test-client";
 process.env.GOOGLE_ADS_OAUTH_CLIENT_SECRET = "test-secret";
 
-const { buildGoogleAdsCreds, listAdsAccounts, listConversionActions, googleAdsScopes, DATA_MANAGER_SCOPE } =
-  await import("./google-ads.server");
+const {
+  buildGoogleAdsCreds,
+  listAdsAccounts,
+  listConversionActions,
+  googleAdsScopes,
+  DATA_MANAGER_SCOPE,
+  buildDataManagerIngestBody,
+  DATA_MANAGER_RECONNECT,
+  uploadClickConversion,
+} = await import("./google-ads.server");
 const { selectableAccounts, groupByManager, accountLabel, humanError, shouldLoadAccounts } =
   await import("./google-ads-accounts");
 
@@ -148,21 +156,80 @@ check("setup still loads the list", walk({}), true);
 check("nothing runs before settings arrive", walk({ settingsLoaded: false }), false);
 check("…and nothing runs while disconnected", walk({ connected: false, requested: true }), false);
 
-// ---- The Data Manager scope stays off until a real consent proves it -----
-console.log("\nData Manager scope — opt-in, because a bad scope fails the whole consent");
-check("off by default", googleAdsScopes({}).includes(DATA_MANAGER_SCOPE), false);
-check("…so consent keeps working untouched", googleAdsScopes({}),
-  "https://www.googleapis.com/auth/adwords openid email profile");
-for (const on of ["1", "true", "yes", "TRUE"]) {
-  check(`on for ${JSON.stringify(on)}`,
+// ---- Data Manager is where a new integration is allowed to send -----------
+console.log("\nData Manager scope — on, because UploadClickConversions is refused");
+check("on by default", googleAdsScopes({}).includes(DATA_MANAGER_SCOPE), true);
+check("consent asks for Ads and Data Manager", googleAdsScopes({}),
+  "https://www.googleapis.com/auth/adwords https://www.googleapis.com/auth/datamanager openid email profile");
+for (const on of ["1", "true", "yes", "TRUE", ""]) {
+  check(`still on for ${JSON.stringify(on)}`,
     googleAdsScopes({ GOOGLE_DATA_MANAGER_SCOPE: on }).includes(DATA_MANAGER_SCOPE), true);
 }
-for (const off of ["0", "false", "", "no"]) {
-  check(`still off for ${JSON.stringify(off)}`,
+for (const off of ["0", "false", "no", "off"]) {
+  check(`off for ${JSON.stringify(off)}`,
     googleAdsScopes({ GOOGLE_DATA_MANAGER_SCOPE: off }).includes(DATA_MANAGER_SCOPE), false);
 }
-check("adwords is never dropped when it is on",
-  googleAdsScopes({ GOOGLE_DATA_MANAGER_SCOPE: "1" }).includes("https://www.googleapis.com/auth/adwords"), true);
+check("adwords stays when Data Manager is on",
+  googleAdsScopes({}).includes("https://www.googleapis.com/auth/adwords"), true);
+
+const ingest = buildDataManagerIngestBody({
+  customerId: "123-456-7890",
+  loginCustomerId: "999-000-1111",
+  conversionActionId: "customers/1234567890/conversionActions/555",
+  gclid: "GCLID_1",
+  conversionDateTime: "2026-12-02 14:17:30+01:00",
+  value: 30.03,
+  currencyCode: "EUR",
+  orderId: "lead-1:qualified",
+  userIdentifiers: [{ hashedEmail: "abc" }, { hashedPhoneNumber: "def" }],
+  validateOnly: true,
+});
+check("ingest goes to the owning account through the manager", ingest.destinations, [{
+  operatingAccount: { accountType: "GOOGLE_ADS", accountId: "1234567890" },
+  productDestinationId: "555",
+  loginAccount: { accountType: "GOOGLE_ADS", accountId: "9990001111" },
+}]);
+check("the click id and the stage time travel on the event", (ingest.events as any[])[0].adIdentifiers, { gclid: "GCLID_1" });
+check("the Ads timestamp becomes RFC 3339", (ingest.events as any[])[0].eventTimestamp, "2026-12-02T14:17:30+01:00");
+check("hashed email and phone stay hex", (ingest.events as any[])[0].userData, {
+  userIdentifiers: [{ emailAddress: "abc" }, { phoneNumber: "def" }],
+});
+const direct = buildDataManagerIngestBody({
+  customerId: "1234567890",
+  conversionActionId: "555",
+  gclid: "GCLID_1",
+  conversionDateTime: "2026-12-02T14:17:30Z",
+});
+check("a direct account sends no login account", (direct.destinations as any[])[0].loginAccount, undefined);
+
+console.log("\nData Manager send — the retired upload endpoint is not called");
+let sentUrl = "";
+globalThis.fetch = (async (url: any) => {
+  sentUrl = String(url);
+  if (sentUrl.includes("oauth2.googleapis.com")) {
+    return new Response(JSON.stringify({ access_token: "at" }), { status: 200 });
+  }
+  return new Response(
+    JSON.stringify({
+      error: {
+        code: 403,
+        message: "Request had insufficient authentication scopes.",
+        status: "PERMISSION_DENIED",
+        details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }],
+      },
+    }),
+    { status: 403 },
+  );
+}) as any;
+const refused = await uploadClickConversion(creds, {
+  customerId: "1",
+  conversionActionId: "2",
+  gclid: "g",
+  conversionDateTime: "2026-12-02 14:17:30+01:00",
+});
+check("the send hits Data Manager", sentUrl.includes("datamanager.googleapis.com/v1/events:ingest"), true);
+check("it does not call the retired upload", sentUrl.includes("uploadClickConversions"), false);
+check("a token without the scope asks for a reconnect", refused.error, DATA_MANAGER_RECONNECT);
 
 console.log("\nUI codes:");
 check("not_connected becomes a sentence", humanError("not_connected"), "Not connected to Google Ads yet.");

@@ -56,28 +56,27 @@ export type ClickConversionInput = {
 /**
  * What we ask Google for at consent time.
  *
- * `adwords` covers everything the product does today. The Data Manager API is
- * a separate service with a scope of its own, and since 15 June 2026 it is
- * where Google sends new conversion-upload integrations -- so we will need it,
- * but asking for it is not free: a scope the Cloud project cannot grant fails
- * the whole consent, and consent is currently the one part of this integration
- * that works. Google does not reveal which it is until someone has actually
- * signed in, so this stays opt-in until a real round-trip has proved it.
+ * `adwords` lists accounts and conversion actions. Since 15 June 2026 Google
+ * refuses UploadClickConversions for a new integration, so the send itself
+ * goes through the Data Manager API and needs `datamanager` on the token.
  *
- * To try it: enable the Data Manager API on the Cloud project first, then set
- * GOOGLE_DATA_MANAGER_SCOPE=1 and reconnect one workspace. Every already
- * connected workspace needs that reconnect too, because a token only carries
- * the scopes it was issued with -- which is the whole reason this is a switch
- * and not simply added to the list.
+ * A token only carries the scopes it was issued with. Connections made before
+ * this scope was requested keep working for the account picker and fail the
+ * send until that workspace disconnects and connects again.
+ *
+ * Set GOOGLE_DATA_MANAGER_SCOPE=0 to leave the scope off. That is only an
+ * escape hatch: without it, Google rejects the conversion.
  */
 export const DATA_MANAGER_SCOPE = "https://www.googleapis.com/auth/datamanager";
 
+const DATA_MANAGER_INGEST_URL = "https://datamanager.googleapis.com/v1/events:ingest";
+
 export function googleAdsScopes(env: Record<string, string | undefined> = process.env): string {
   const flag = (env.GOOGLE_DATA_MANAGER_SCOPE ?? "").toLowerCase();
-  const wanted = flag === "1" || flag === "true" || flag === "yes";
+  const disabled = flag === "0" || flag === "false" || flag === "no" || flag === "off";
   return [
     "https://www.googleapis.com/auth/adwords",
-    ...(wanted ? [DATA_MANAGER_SCOPE] : []),
+    ...(disabled ? [] : [DATA_MANAGER_SCOPE]),
     "openid",
     "email",
     "profile",
@@ -288,15 +287,17 @@ export const PLATFORM_DAILY_LIMIT =
 
 /**
  * Since 15 June 2026 Google has refused UploadClickConversions to callers
- * without prior upload history, directing new integrations to the Data Manager
- * API instead. It arrives as NotAllowlistedError, and it is the first thing we
- * expect to hit once the project clears access review -- the account picker
- * will work and the upload behind it will not.
+ * without prior upload history. Sends now go through the Data Manager API.
+ * This remains for a 403 that still names the old allowlist.
  */
 export const UPLOAD_NOT_ALLOWLISTED =
   "Google is not yet accepting uploaded conversions for this workspace. Your " +
   "settings are saved and leads keep being collected — only the send-back to " +
   "Google is waiting.";
+
+/** The saved grant predates the Data Manager scope, so the send cannot start. */
+export const DATA_MANAGER_RECONNECT =
+  "This Google connection cannot send conversions yet. Disconnect and reconnect Google Ads so it includes Data Manager access.";
 
 function googleAdsError(prefix: string, status: number, body: string): string {
   try {
@@ -353,38 +354,126 @@ function googleAdsError(prefix: string, status: number, body: string): string {
   return `${prefix}: ${status} ${body.slice(0, 300)}`;
 }
 
+/**
+ * The Ads API wants `yyyy-mm-dd HH:mm:ss+HH:mm`. Data Manager wants the same
+ * instant as RFC 3339, which is that string with the space written as `T`.
+ */
+export function toDataManagerTimestamp(conversionDateTime: string): string {
+  return conversionDateTime.replace(" ", "T");
+}
+
+/**
+ * One click conversion as a Data Manager ingest request.
+ *
+ * `operatingAccount` is the Ads account that owns the conversion action.
+ * `loginAccount` is set only when the Google user reaches that account through
+ * a manager; a direct user needs no login account. The action id is the
+ * numeric id, not the Ads resource name. Hashed email and phone stay hex,
+ * which is what `encoding: HEX` declares.
+ */
+/** Last path segment, digits only. A resource name must not be concatenated. */
+function numericId(value: string): string {
+  const tail = value.split("/").pop() ?? value;
+  return tail.replace(/\D/g, "");
+}
+
+export function buildDataManagerIngestBody(input: ClickConversionInput): Record<string, unknown> {
+  const customer = numericId(input.customerId);
+  const action = numericId(input.conversionActionId);
+  const login = input.loginCustomerId ? numericId(input.loginCustomerId) : "";
+
+  const adIdentifiers: Record<string, string> = {};
+  if (input.gclid) adIdentifiers.gclid = input.gclid;
+  if (input.wbraid) adIdentifiers.wbraid = input.wbraid;
+  if (input.gbraid) adIdentifiers.gbraid = input.gbraid;
+
+  const userIdentifiers: Array<{ emailAddress: string } | { phoneNumber: string }> = [];
+  for (const id of input.userIdentifiers ?? []) {
+    if ("hashedEmail" in id && id.hashedEmail) userIdentifiers.push({ emailAddress: id.hashedEmail });
+    else if ("hashedPhoneNumber" in id && id.hashedPhoneNumber) {
+      userIdentifiers.push({ phoneNumber: id.hashedPhoneNumber });
+    }
+  }
+
+  const event: Record<string, unknown> = {
+    eventTimestamp: toDataManagerTimestamp(input.conversionDateTime),
+    eventSource: "WEB",
+  };
+  if (input.orderId) event.transactionId = input.orderId;
+  if (Object.keys(adIdentifiers).length) event.adIdentifiers = adIdentifiers;
+  if (typeof input.value === "number") event.conversionValue = input.value;
+  if (input.currencyCode) event.currency = input.currencyCode;
+  if (userIdentifiers.length) event.userData = { userIdentifiers };
+
+  const destination: Record<string, unknown> = {
+    operatingAccount: { accountType: "GOOGLE_ADS", accountId: customer },
+    productDestinationId: action,
+  };
+  if (login && login !== customer) {
+    destination.loginAccount = { accountType: "GOOGLE_ADS", accountId: login };
+  }
+
+  return {
+    destinations: [destination],
+    encoding: "HEX",
+    validateOnly: input.validateOnly === true,
+    events: [event],
+  };
+}
+
+function dataManagerError(status: number, body: string): string {
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: {
+        message?: string;
+        status?: string;
+        details?: Array<{
+          reason?: string;
+          description?: string;
+          fieldViolations?: Array<{ description?: string }>;
+        }>;
+      };
+    };
+    const message = parsed.error?.message ?? "";
+    const reason = parsed.error?.details?.find((d) => d.reason)?.reason ?? "";
+    if (
+      /insufficient authentication scopes/i.test(message) ||
+      reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT"
+    ) {
+      return DATA_MANAGER_RECONNECT;
+    }
+    const described = (parsed.error?.details ?? [])
+      .flatMap((d) => d.fieldViolations ?? [])
+      .map((v) => v.description)
+      .filter((d): d is string => !!d);
+    if (described.length) return described.join(" ");
+    if (message) return message;
+  } catch {
+    /* not JSON */
+  }
+  return `Google rejected the conversion (HTTP ${status}).`;
+}
+
+/**
+ * Sends one click conversion through the Data Manager API.
+ *
+ * The name stays: callers, the upload log and the test button all mean "send
+ * this click conversion". Google no longer accepts that send on
+ * UploadClickConversions for an integration without upload history.
+ */
 export async function uploadClickConversion(
   creds: GoogleAdsCreds,
   input: ClickConversionInput,
 ): Promise<{ ok: boolean; status: number; request: unknown; response: unknown; error?: string }> {
   const accessToken = await getAccessToken(creds);
-  const customer = input.customerId.replace(/\D/g, "");
-  const action = `customers/${customer}/conversionActions/${input.conversionActionId.replace(/\D/g, "")}`;
+  const body = buildDataManagerIngestBody(input);
 
-  const conversion: Record<string, unknown> = {
-    conversionAction: action,
-    conversionDateTime: input.conversionDateTime,
-  };
-  if (input.gclid) conversion.gclid = input.gclid;
-  if (input.wbraid) conversion.wbraid = input.wbraid;
-  if (input.gbraid) conversion.gbraid = input.gbraid;
-  if (typeof input.value === "number") conversion.conversionValue = input.value;
-  if (input.currencyCode) conversion.currencyCode = input.currencyCode;
-  if (input.orderId) conversion.orderId = input.orderId;
-  if (input.userIdentifiers && input.userIdentifiers.length) {
-    conversion.userIdentifiers = input.userIdentifiers;
-  }
-
-  const body = {
-    conversions: [conversion],
-    partialFailure: true,
-    validateOnly: input.validateOnly === true,
-  };
-
-  const url = `https://googleads.googleapis.com/${API_VERSION}/customers/${customer}:uploadClickConversions`;
-  const resp = await fetch(url, {
+  const resp = await fetch(DATA_MANAGER_INGEST_URL, {
     method: "POST",
-    headers: gaHeaders(creds, accessToken, input.loginCustomerId),
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify(body),
   });
   const text = await resp.text();
@@ -401,14 +490,10 @@ export async function uploadClickConversion(
       status: resp.status,
       request: body,
       response: parsed,
-      error: `http_${resp.status}`,
+      error: dataManagerError(resp.status, text),
     };
   }
-  const pfe = (parsed as { partialFailureError?: { message?: string } }).partialFailureError;
-  if (pfe && pfe.message) {
-    return { ok: false, status: 200, request: body, response: parsed, error: pfe.message };
-  }
-  return { ok: true, status: 200, request: body, response: parsed };
+  return { ok: true, status: resp.status, request: body, response: parsed };
 }
 
 /** Lists every customer ID the connected Google account can access. */
@@ -689,10 +774,9 @@ export async function listConversionActions(
         category: ca.category ?? "",
         status: ca.status ?? "",
         type: ca.type ?? "",
-        // uploadClickConversions accepts only actions created for imported click
+        // Data Manager accepts only actions created for imported click
         // conversions. A website action listed beside them looks identical here
-        // and fails at upload with INVALID_CONVERSION_ACTION, long after the
-        // person who chose it has moved on.
+        // and fails at send time, long after the person who chose it has moved on.
         uploadable: ca.type === "UPLOAD_CLICKS",
       },
     ];
@@ -702,7 +786,7 @@ export async function listConversionActions(
 /**
  * Recommended Leadlogr conversion actions for pipeline stages.
  *
- * Created as UPLOAD_CLICKS so uploadClickConversions can send into them.
+ * Created as UPLOAD_CLICKS so the Data Manager API can send into them.
  * Names are stable so a second click reuses existing actions instead of
  * duplicating them.
  */

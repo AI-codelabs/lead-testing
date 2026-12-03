@@ -177,7 +177,7 @@ async function uploadGoogleAds(leadId: string, stage: DbStage): Promise<UploadRe
 
   // Only leads that came from a Google click. The integrations page has always
   // said so — "Direct/organic leads stay internal" — but nothing enforced it,
-  // and uploadClickConversions accepts a conversion carrying only hashed
+  // and the Data Manager API accepts an event carrying only hashed
   // identifiers as an Enhanced Conversion for Lead. So a Direct, Meta or
   // LinkedIn lead that carried an email was reported to Google as a
   // conversion, inflating the performance of campaigns that never produced it.
